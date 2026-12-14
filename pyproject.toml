@@ -1,0 +1,4 @@
+[project]
+name = "hutaz"
+version = "0.1.0"
+description = "Case collide checks for file paths (python, single file, no dependencies)"
