@@ -1,105 +1,72 @@
-# hutaz
+# kerix
 
-hutaz validates file paths for case collide and reports problems in a stable, sortable format.
+Lockfile drift checker: kerix verifies that your package lock still agrees with the manifest and that nothing slipped in unannounced.
 
-Case collide checks for file paths (python, single file, no dependencies)
+## Why a separate checker
 
-## Documentation
+Package managers repair lockfiles for you, often without saying so. That is convenient at your desk and hazardous in review, where a two line manifest change arrives with 4,000 lines of lock churn that nobody reads. Buried in there can be a tarball fetched from a different host, or a hash that changed while the version number stayed put.
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
+## Supported formats
 
-## The problem
+`package-lock.json` versions 2 and 3, `Cargo.lock`, `poetry.lock` and `go.sum`. The format is recognised from the content, so renamed copies work.
 
-What goes wrong in practice: case-insensitive file systems make Readme.md and README.md collide; and separately, Unicode file names may be stored in NFC or NFD depending on the OS.
-
-## Setup
+## Commands
 
 ```sh
-pip install git+https://github.com/tahuq/hutaz
+kerix check                       # manifest and lock agree
+kerix compare main.lock HEAD.lock # what really moved
+kerix origins                     # list every download host
 ```
 
-Zero dependencies; requires Python 3.10 or newer.
+A comparison groups changes by risk:
 
-## Quick start
+```
+ALERT   left-trim 1.3.0      integrity hash changed, version unchanged
+ALERT   colour-kit 2.1.4     resolved host is now mirror.example.net
+NEW     tiny-queue 0.9.0     pulled in by job-runner 5.0.0
+BUMP    yaml 2.3.1 -> 2.4.0  direct dependency
+quiet   212 entries only reordered
+```
+
+## Install
+
+kerix is a Python package without dependencies of its own, which seemed only proper for this job.
 
 ```sh
-python -m hutaz sample.path
+pip install --no-deps ./kerix
 ```
 
-From code:
+## In code review
 
-```python
-from main import run
+Add a step that runs on any change to a lock:
 
-code = run(["--stop", "sample.path"])
-raise SystemExit(code)
+```sh
+git show origin/main:package-lock.json > /tmp/base.lock
+kerix compare /tmp/base.lock package-lock.json --fail-on alert
 ```
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+The job fails for changed hashes and new hosts and stays green for ordinary upgrades. When an alert is legitimate, for instance after moving to an internal registry, record it in `.kerix-allow` as `host mirror.example.net` so the reason is visible in history.
 
-## Command-line options
+## What counts as agreement
 
-| Option | Effect |
+Every direct dependency in the manifest must have a locked version that satisfies its range. Entries no manifest asks for, directly or through another package, are reported as orphans; they are usually leftovers from a merge resolved by hand. Peer and optional dependencies are treated according to the ecosystem's own rules, so a platform specific binary that is absent on Linux is not an error.
+
+## Offline by design
+
+kerix never contacts a registry. It compares the files you give it, which means it can tell you a hash changed but not which of the two is correct. To settle that, download the artifact and hash it yourself, or clear your cache and regenerate the lock on a machine you trust.
+
+## Exit codes
+
+| Code | Meaning |
 |---|---|
-| `--stop` | halt after the first failing check |
-| `--from-stdin` | take input on standard input |
-| `--apply` | write fixes to a new file |
-| `--json` | emit a JSON array of findings |
-| `--no-output` | only the exit status matters |
+| 0 | in agreement |
+| 1 | drift or alerts |
+| 2 | a file could not be understood |
 
-## Checks
+## Not covered
 
-- Reserved names like CON and NUL cannot be files on Windows.
-- Path length limits differ between systems and APIs.
-- Symlinks can make two different paths point to one file.
+It does not scan for known vulnerabilities or judge licences. Plenty of tools do those well and need a database to do it, which this one deliberately avoids.
 
-## Common questions
+## A worked alert
 
-**Large inputs?**
-It reads paths incrementally, so memory use stays low.
-
-**Does it touch the original file paths?**
-Never. Fixes, if requested, go to a new file.
-
-**Why not a full framework?**
-This is meant to be dropped into a script without adding a dependency tree.
-
-
-## Not supported
-
-No automatic repair of broken paths; they are listed instead.
-
-## Reporting issues
-
-Pull requests should add a test that fails before the fix.
-
-## Reference
-
-Case-insensitive file systems make Readme.md and README.md collide. Unicode file names may be stored in NFC or NFD depending on the OS. Reserved names like CON and NUL cannot be files on Windows. Path length limits differ between systems and APIs. Symlinks can make two different paths point to one file. Windows accepts both slashes but some APIs only one.
-
-## Example run
-
-```
-[WARN] hutaz path=1 case-insensitive file systems make Readme.md and README.md c
-[OK] hutaz path=2 Unicode file names may be stored in NFC or NFD depending on 
-[WARN] hutaz path=3 reserved names like CON and NUL cannot be files on Windows
-[FIXABLE] hutaz path=4 path length limits differ between systems and APIs
-[FIXABLE] hutaz path=5 symlinks can make two different paths point to one file
-[OK] hutaz path=6 Windows accepts both slashes but some APIs only one
-[OK] hutaz path=7 case-insensitive file systems make Readme.md and README.md c
-[FIXABLE] hutaz path=8 Unicode file names may be stored in NFC or NFD depending on 
-[FIXABLE] hutaz path=9 reserved names like CON and NUL cannot be files on Windows
-```
-
-## How it is tested
-
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
-
-## Principles
-
-Results on stdout, errors on stderr. Unclear input is flagged rather than interpreted. Stable ordering of results.
-
-## Releases
-
-- 0.1.0 published as a GitHub release.
+Suppose the first row of the sample appears on a branch that only meant to add a queue library. Start by looking at history for that entry, since a publisher cannot normally replace a released archive on the public registries. A new hash under an old number usually means the lock was regenerated against a private mirror that repacks files, or that someone edited the text by hand during a conflict. Either way, find out before merging.
